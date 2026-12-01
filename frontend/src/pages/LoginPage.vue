@@ -13,11 +13,24 @@
 
         <n-form ref="formRef" :model="form" :rules="rules" size="large" class="auth-form">
           <n-form-item path="email" label="邮箱" class="fusion-form-item">
-            <n-input v-model:value="form.email" placeholder="输入邮箱..." autocomplete="username" class="fusion-input" />
+            <n-input
+              v-model:value="form.email"
+              placeholder="输入邮箱..."
+              class="fusion-input"
+              :input-props="{ name: 'username', autocomplete: 'username', inputmode: 'email' }"
+            />
           </n-form-item>
           
           <n-form-item path="password" label="密码" class="fusion-form-item">
-            <n-input v-model:value="form.password" type="password" placeholder="······" autocomplete="current-password" show-password-on="click" class="fusion-input" />
+            <n-input
+              v-model:value="form.password"
+              type="password"
+              placeholder="······"
+              show-password-on="click"
+              class="fusion-input"
+              :input-props="{ name: 'password', autocomplete: 'current-password' }"
+              @keyup.enter="handleLoginClick"
+            />
           </n-form-item>
           
           <div class="privacy-disclaimer">
@@ -59,10 +72,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, nextTick } from 'vue'
+import { ref, reactive, nextTick, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { NForm, NFormItem, NInput, NButton, NCheckbox, NAlert, NModal, type FormInst } from 'naive-ui'
 import { useAuthStore } from '../stores/auth'
+import { getStoredToken } from '../utils/auth'
 
 declare global {
   interface Window {
@@ -78,6 +92,31 @@ const formRef = ref<FormInst | null>(null)
 const showCaptchaModal = ref(false)
 
 const form = reactive({ email: '', password: '', agreed: false })
+
+const LAST_EMAIL_KEY = 'moodcopilot:last_email'
+
+onMounted(() => {
+  // 已经登录过就别再让用户看到登录页（书签落在 /login、旧链接都会走到这里）
+  if (getStoredToken()) {
+    router.replace('/')
+    return
+  }
+  const lastEmail = localStorage.getItem(LAST_EMAIL_KEY)
+  if (lastEmail) form.email = lastEmail
+})
+
+/** 让浏览器密码管理器记住这次登录，下次可自动填充（Chrome/Edge 支持） */
+async function rememberPassword(email: string, password: string) {
+  localStorage.setItem(LAST_EMAIL_KEY, email)
+  const PasswordCredentialCtor = (window as any).PasswordCredential
+  if (!PasswordCredentialCtor || !navigator.credentials?.store) return
+  try {
+    const credential = new PasswordCredentialCtor({ id: email, password, name: email })
+    await navigator.credentials.store(credential)
+  } catch {
+    // 浏览器不支持或被用户关闭，静默失败，不影响登录
+  }
+}
 const rules = {
   email: [{ required: true, message: '请输入邮箱' }],
   password: [{ required: true, message: '请输入密码' }],
@@ -136,6 +175,7 @@ async function doLogin(captchaToken: string) {
   loading.value = true
   try {
     await auth.login(form.email, form.password, captchaToken || undefined)
+    void rememberPassword(form.email, form.password)
     router.push('/')
   } catch (e: any) {
     errorMsg.value = e.response?.data?.message || '登录失败，请检查邮箱和密码'
