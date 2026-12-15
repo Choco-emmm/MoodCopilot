@@ -1,5 +1,25 @@
 import { api } from './core'
 
+/** 浏览器直传 OSS 的超时；超过后改走服务器中转，避免页面一直卡在上传中。 */
+const OSS_DIRECT_TIMEOUT_MS = 30_000
+
+/**
+ * 服务器中转上传。浏览器直传依赖 OSS 桶的 CORS 规则，规则缺失、被运营商网络拦截
+ * 或移动端网络抖动时 fetch 会直接失败；此时退回后端 `/images/upload`，
+ * 由服务端带签名直传 OSS（小程序一直走这条路径）。
+ */
+async function uploadThroughServer(file: File): Promise<string> {
+  try {
+    const res = await imageApi.upload(file)
+    const url = res.data?.data?.url
+    if (!url) throw new Error('服务器未返回图片地址')
+    return url
+  } catch (e: any) {
+    const detail = e?.response?.data?.message || e?.message || '未知错误'
+    throw new Error(`图片上传失败: ${detail}`)
+  }
+}
+
 export const imageApi = {
   upload: (file: File, compress = true) => {
     const fd = new FormData()
@@ -33,21 +53,23 @@ export const imageApi = {
     fd.append('success_action_status', '200')
     fd.append('file', file)
 
-    let ossRes
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => controller.abort(), OSS_DIRECT_TIMEOUT_MS)
+    let ossRes: Response | null = null
     try {
-      ossRes = await fetch(policy.host, { method: 'POST', body: fd })
+      ossRes = await fetch(policy.host, { method: 'POST', body: fd, signal: controller.signal })
     } catch (e: any) {
-      console.error('[OSS Upload] fetch 失败', e)
-      if (e?.message?.includes('Failed to fetch') || e?.name === 'TypeError') {
-        throw new Error('OSS 上传网络异常，请检查网络或稍后重试')
-      }
-      throw new Error(`OSS 上传失败: ${e?.message || '网络错误'}`)
+      console.warn('[OSS Upload] 直传失败，改用服务器中转', e)
+      return uploadThroughServer(file)
+    } finally {
+      window.clearTimeout(timer)
     }
 
     if (!ossRes.ok) {
       const body = await ossRes.text().catch(() => '')
       console.error(`[OSS Upload] HTTP ${ossRes.status}: ${body}`)
-      throw new Error(`OSS 上传失败 (${ossRes.status})`)
+      console.warn('[OSS Upload] 直传返回异常状态，改用服务器中转')
+      return uploadThroughServer(file)
     }
     return policy.url
   },
